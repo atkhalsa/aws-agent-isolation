@@ -9,6 +9,7 @@ AGENT_RULES_SCRIPT="$SCRIPT_DIR/install-agent-rules.zsh"
 VAULT_USER="_awsprod"
 VAULT_HOME="/var/awsprod"
 INSTALL_PATH="/usr/local/etc/aws-vault-helpers.zsh"
+LOCAL_CONFIG_PATH="/usr/local/etc/aws-vault-local.zsh"
 
 # --- Preflight checks ---
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -182,7 +183,7 @@ print(json.dumps(list(profiles.values())))
 PY
 )"
 
-ALLOWLIST_PATTERNS=""
+ALLOWLIST_ITEMS=""
 DEFAULT_REFRESH_PROFILE=""
 
 if [[ "$VAULT_SUMMARY" != "[]" ]]; then
@@ -226,7 +227,7 @@ for tok in sys.argv[2].replace(" ", ",").split(","):
 print(json.dumps(chosen))
 PY
 )"
-    ALLOWLIST_PATTERNS="$(python3 -c 'import json,sys; print("|".join(p["name"] for p in json.loads(sys.argv[1])))' "$SELECTED_JSON")"
+    ALLOWLIST_ITEMS="$(python3 -c 'import json,shlex,sys; print(" ".join(shlex.quote(p["name"]) for p in json.loads(sys.argv[1])))' "$SELECTED_JSON")"
     DEFAULT_REFRESH_PROFILE="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d[0]["name"] if d else "")' "$SELECTED_JSON")"
 
     echo ""
@@ -264,44 +265,55 @@ PY
   fi
 fi
 
-# --- Step 5: Install root-owned helper script ---
+# --- Step 5: Install root-owned helper script + local overrides ---
 echo ""
-echo "=== Step 5/6: Install $INSTALL_PATH ==="
-TMP_HELPERS="$(mktemp)"
-python3 - "$HELPERS_SRC" "$TMP_HELPERS" "${ALLOWLIST_PATTERNS:-}" "${DEFAULT_REFRESH_PROFILE:-}" <<'PY'
-import re, sys
-src, dst, allowlist, default_prof = sys.argv[1:5]
-with open(src) as f:
-    text = f.read()
-
-if default_prof:
-    text = re.sub(
-        r'AWS_DEFAULT_REFRESH_PROFILE="\$\{AWS_DEFAULT_REFRESH_PROFILE:-[^}]+\}"',
-        f'AWS_DEFAULT_REFRESH_PROFILE="${{AWS_DEFAULT_REFRESH_PROFILE:-{default_prof}}}"',
-        text,
-        count=1,
-    )
-
-if allowlist:
-    text = re.sub(
-        r'(# CUSTOMIZE_ALLOWLIST_START\n).*?(\n\s*# CUSTOMIZE_ALLOWLIST_END)',
-        rf'\1    {allowlist}) ;;\2',
-        text,
-        count=1,
-        flags=re.DOTALL,
-    )
-
-with open(dst, "w") as f:
-    f.write(text)
-PY
-
-zsh -n "$TMP_HELPERS"
+echo "=== Step 5/6: Install $INSTALL_PATH & $LOCAL_CONFIG_PATH ==="
+zsh -n "$HELPERS_SRC"
 sudo mkdir -p /usr/local/etc
-sudo cp "$TMP_HELPERS" "$INSTALL_PATH"
+sudo cp "$HELPERS_SRC" "$INSTALL_PATH"
 sudo chown root:wheel "$INSTALL_PATH"
 sudo chmod 644 "$INSTALL_PATH"
-rm -f "$TMP_HELPERS"
 echo "  Installed $INSTALL_PATH (root:wheel, mode 644)."
+
+WRITE_LOCAL="y"
+if sudo test -f "$LOCAL_CONFIG_PATH"; then
+  printf "  $LOCAL_CONFIG_PATH already exists. Overwrite it with your newly selected allowlist? [y/N]: "
+  read -r WRITE_LOCAL
+fi
+
+if [[ "${WRITE_LOCAL:l}" == "y" || "${WRITE_LOCAL:l}" == "yes" ]]; then
+  TMP_LOCAL="$(mktemp)"
+  {
+    echo "# Machine-local AWS Vault overrides (root:wheel, chmod 644 — never committed to Git)"
+    echo "# Survives future updates to $INSTALL_PATH."
+    echo ""
+    if [[ -n "$DEFAULT_REFRESH_PROFILE" ]]; then
+      printf 'AWS_DEFAULT_REFRESH_PROFILE=%q\n' "$DEFAULT_REFRESH_PROFILE"
+    fi
+    if [[ -n "$ALLOWLIST_ITEMS" ]]; then
+      printf 'AWS_REFRESH_ALLOWLIST=(%s)\n' "$ALLOWLIST_ITEMS"
+    else
+      echo 'AWS_REFRESH_ALLOWLIST=()'
+    fi
+    echo ""
+    echo "# Add personal shortcuts below (optional), e.g.:"
+    echo "# with-prod-ro() { NODE_ENV=prod aws-exec-profile myorg-prod-ro -- env AWS_PROFILE=myorg-prod-ro \"\$@\"; }"
+    echo "# with-prod()    { NODE_ENV=prod aws-exec-profile myorg-prod -- env AWS_PROFILE=myorg-prod \"\$@\"; }"
+    echo "# aws-help-local() { cat <<'LOCAL_HELP'"
+    echo "# Local Shortcuts:"
+    echo "#   with-prod-ro <cmd...>   Run with prod ReadOnly"
+    echo "# LOCAL_HELP"
+    echo "# }"
+  } > "$TMP_LOCAL"
+  zsh -n "$TMP_LOCAL"
+  sudo cp "$TMP_LOCAL" "$LOCAL_CONFIG_PATH"
+  sudo chown root:wheel "$LOCAL_CONFIG_PATH"
+  sudo chmod 644 "$LOCAL_CONFIG_PATH"
+  rm -f "$TMP_LOCAL"
+  echo "  Installed $LOCAL_CONFIG_PATH (root:wheel, mode 644)."
+else
+  echo "  Preserved existing $LOCAL_CONFIG_PATH."
+fi
 
 # Wire into ~/.zshrc
 touch ~/.zshrc

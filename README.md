@@ -8,8 +8,15 @@ This bundle isolates production and partner/client AWS credentials behind a **ma
 
 ### 1. One-time macOS setup (guided & safe)
 
+**One-line install (`curl`):**
 ```zsh
-chmod +x setup-wizard.zsh install-agent-rules.zsh
+zsh -c "$(curl -fsSL https://raw.githubusercontent.com/atkhalsa/aws-agent-isolation/main/install.zsh)"
+```
+
+**Or clone & inspect first (recommended if you want to review scripts before running):**
+```zsh
+git clone https://github.com/atkhalsa/aws-agent-isolation.git
+cd aws-agent-isolation
 ./setup-wizard.zsh
 ```
 
@@ -93,9 +100,19 @@ Run `aws-help` anytime for a quick reminder.
 
 ## Files Included
 
+- `install.zsh` — Remote `curl` bootstrapper (supports full setup or `--update`).
 - `setup-wizard.zsh` — Interactive macOS one-time setup wizard (safe backup + idempotent).
-- `aws-vault-helpers.zsh` — Root-owned shell helpers + `awz` / `aws-menu` interactive daily wizard.
+- `aws-vault-helpers.zsh` — Generic root-owned shell helpers + `awz` / `aws-menu` arrow-key daily wizard (auto-sources `/usr/local/etc/aws-vault-local.zsh` if present).
+- `aws-vault-local.example.zsh` — Template for `/usr/local/etc/aws-vault-local.zsh` (custom allowlists, `with-*` shortcuts, and `aws-help-local`).
 - `install-agent-rules.zsh` — Idempotent global AWS Access Rules installer for Antigravity, Claude Code (+ `permissions.deny`), Codex CLI, and Grok Build.
+
+### Updating Later (Preserves Personal Config)
+All machine-specific settings (`AWS_DEFAULT_REFRESH_PROFILE`, `AWS_REFRESH_ALLOWLIST`, personal `with-*` shortcuts, and optional `aws-help-local`) live in **`/usr/local/etc/aws-vault-local.zsh`** (`root:wheel`, `chmod 644`). Update `/usr/local/etc/aws-vault-helpers.zsh` anytime without touching your local config:
+
+```zsh
+zsh -c "$(curl -fsSL https://raw.githubusercontent.com/atkhalsa/aws-agent-isolation/main/install.zsh)" -- --update
+source ~/.zshrc
+```
 
 ---
 

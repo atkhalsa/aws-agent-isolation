@@ -6,14 +6,22 @@
 #   sudo chown root:wheel /usr/local/etc/aws-vault-helpers.zsh
 #   sudo chmod 644 /usr/local/etc/aws-vault-helpers.zsh
 #
+# Put machine-local overrides (allowlist, default profile, personal shortcuts) in:
+#   /usr/local/etc/aws-vault-local.zsh  (root:wheel, chmod 644 — auto-sourced below)
+#
 # Then add one line to ~/.zshrc:
 #   source /usr/local/etc/aws-vault-helpers.zsh
 
 AWS_BIN="${AWS_BIN:-$(command -v aws)}"
 AWS_VAULT_USER="${AWS_VAULT_USER:-_awsprod}"
+AWS_VAULT_LOCAL_CONFIG="${AWS_VAULT_LOCAL_CONFIG:-/usr/local/etc/aws-vault-local.zsh}"
 
-# CUSTOMIZE: default profile for `aws-refresh` when called with no arguments
+# Defaults (override in /usr/local/etc/aws-vault-local.zsh so updates never overwrite local settings)
 AWS_DEFAULT_REFRESH_PROFILE="${AWS_DEFAULT_REFRESH_PROFILE:-myorg-dev}"
+typeset -ga AWS_REFRESH_ALLOWLIST
+AWS_REFRESH_ALLOWLIST=(myorg-dev 'myorg-dev-*' myorg-prod-ro 'myorg-prod-*-ro')
+typeset -ga AWS_ENV_BLOCKLIST
+AWS_ENV_BLOCKLIST=('*-prod' '*-prod-live' 'prod' '*-admin')
 
 aws-vault-profiles() {
   (builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H "$AWS_BIN" configure list-profiles)
@@ -138,13 +146,13 @@ with-profile() {
 # Load dev or ReadOnly STS creds into ONLY the current terminal tab (invisible to other tabs/IDEs).
 aws-env() {
   local profile="${1:?Usage: aws-env <profile>}"
-  case "$profile" in
-    # CUSTOMIZE: block production / admin write profiles from persisting in a shell tab
-    *-prod|*-prod-live|prod|*-admin)
+  local pat
+  for pat in "${AWS_ENV_BLOCKLIST[@]}"; do
+    if [[ "$profile" == ${~pat} ]]; then
       echo "Blocked: use 'aws-run $profile ...' or 'aws-exec-profile $profile -- ...' instead." >&2
       return 1
-      ;;
-  esac
+    fi
+  done
 
   # 1. If already minted as temp STS creds in ~/.aws/credentials (e.g. partner-dev-ro), load directly
   local local_out
@@ -249,15 +257,17 @@ aws-env-clear() {
 # agent-safe profiles (visible to all local apps, IDEs, and coding agents).
 aws-refresh() {
   local profile="${1:-$AWS_DEFAULT_REFRESH_PROFILE}"
-  case "$profile" in
-    # CUSTOMIZE_ALLOWLIST_START
-    myorg-dev|myorg-dev-*|myorg-prod-ro|myorg-prod-*-ro) ;;
-    # CUSTOMIZE_ALLOWLIST_END
-    *)
-      echo "Blocked: '$profile' is not in the agent-safe allowlist (use aws-run or aws-exec-profile instead)." >&2
-      return 1
-      ;;
-  esac
+  local allowed=0 pat
+  for pat in "${AWS_REFRESH_ALLOWLIST[@]}"; do
+    if [[ "$profile" == ${~pat} ]]; then
+      allowed=1
+      break
+    fi
+  done
+  if (( ! allowed )); then
+    echo "Blocked: '$profile' is not in AWS_REFRESH_ALLOWLIST (use aws-refresh-ro for static IAM Users, or aws-run / with-profile)." >&2
+    return 1
+  fi
 
   local out
   out="$(builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
@@ -736,4 +746,8 @@ For You Only (never touches ~/.aws/credentials; invisible to agent apps):
   aws-run <profile> <aws args...>       Run single AWS CLI command or SSM tunnel inside _awsprod
                                           e.g. aws-run myorg-prod ssm start-session --target i-...
 HELP
+  (( $+functions[aws-help-local] )) && aws-help-local
 }
+
+# Load optional machine-local overrides (root-owned, never committed to public repo)
+[[ -r "$AWS_VAULT_LOCAL_CONFIG" ]] && source "$AWS_VAULT_LOCAL_CONFIG"
