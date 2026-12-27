@@ -1,45 +1,67 @@
-# AWS Vault Helpers (Touch ID isolated via _awsprod)
+# AWS Vault Helpers (OS-isolated via _awsprod + Touch ID on macOS / sudo on Linux)
+# Works in both zsh and bash on macOS and Linux.
 #
 # Install (root-owned so agents running as your user cannot tamper with it):
 #   sudo mkdir -p /usr/local/etc
 #   sudo cp aws-vault-helpers.zsh /usr/local/etc/aws-vault-helpers.zsh
-#   sudo chown root:wheel /usr/local/etc/aws-vault-helpers.zsh
+#   sudo chown root:wheel /usr/local/etc/aws-vault-helpers.zsh   # macOS (root:root on Linux)
 #   sudo chmod 644 /usr/local/etc/aws-vault-helpers.zsh
 #
 # Put machine-local overrides (allowlist, default profile, personal shortcuts) in:
-#   /usr/local/etc/aws-vault-local.zsh  (root:wheel, chmod 644 — auto-sourced below)
+#   /usr/local/etc/aws-vault-local.zsh  (root-owned, chmod 644 — auto-sourced below)
 #
-# Then add one line to ~/.zshrc:
+# Then add one line to ~/.zshrc or ~/.bashrc:
 #   source /usr/local/etc/aws-vault-helpers.zsh
 
-AWS_BIN="${AWS_BIN:-$(command -v aws)}"
+AWS_BIN="${AWS_BIN:-$(command -v aws 2>/dev/null || echo /usr/local/bin/aws)}"
 AWS_VAULT_USER="${AWS_VAULT_USER:-_awsprod}"
 AWS_VAULT_LOCAL_CONFIG="${AWS_VAULT_LOCAL_CONFIG:-/usr/local/etc/aws-vault-local.zsh}"
 
 # Defaults (override in /usr/local/etc/aws-vault-local.zsh so updates never overwrite local settings)
 AWS_DEFAULT_REFRESH_PROFILE="${AWS_DEFAULT_REFRESH_PROFILE:-myorg-dev}"
-typeset -ga AWS_REFRESH_ALLOWLIST
 AWS_REFRESH_ALLOWLIST=(myorg-dev 'myorg-dev-*' myorg-prod-ro 'myorg-prod-*-ro')
-typeset -ga AWS_ENV_BLOCKLIST
 AWS_ENV_BLOCKLIST=('*-prod' '*-prod-live' 'prod' '*-admin')
 
+# Quietly cd to / inside subshells without firing zsh chpwd hooks (nvm/fnm/direnv)
+_aws_cd_root() {
+  if [ -n "${ZSH_VERSION:-}" ]; then
+    builtin cd -q /
+  else
+    builtin cd / >/dev/null 2>&1
+  fi
+}
+
+_aws_vault_path() {
+  local bin_dir
+  bin_dir="$(dirname "$AWS_BIN")"
+  printf '%s:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin' "$bin_dir"
+}
+
+_aws_matches_any() {
+  python3 -c '
+import fnmatch, sys
+target = sys.argv[1]
+sys.exit(0 if any(fnmatch.fnmatchcase(target, p) for p in sys.argv[2:]) else 1)
+' "$@"
+}
+
 aws-vault-profiles() {
-  (builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H "$AWS_BIN" configure list-profiles)
+  (_aws_cd_root && sudo -k -u "$AWS_VAULT_USER" -H "$AWS_BIN" configure list-profiles)
 }
 
 aws-vault-login() {
   local profile="${1:?Usage: aws-vault-login <profile>}"
-  (builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H "$AWS_BIN" sso login --profile "$profile" --no-browser)
+  (_aws_cd_root && sudo -k -u "$AWS_VAULT_USER" -H "$AWS_BIN" sso login --profile "$profile" --no-browser)
 }
 
 aws-vault-logout() {
-  (builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H "$AWS_BIN" sso logout)
+  (_aws_cd_root && sudo -k -u "$AWS_VAULT_USER" -H "$AWS_BIN" sso logout)
 }
 
 aws-run() {
   local profile="${1:?Usage: aws-run <profile> <aws args...>}"
   shift
-  (builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H /usr/bin/env PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" "$AWS_BIN" --profile "$profile" "$@")
+  (_aws_cd_root && sudo -k -u "$AWS_VAULT_USER" -H /usr/bin/env PATH="$(_aws_vault_path)" "$AWS_BIN" --profile "$profile" "$@")
 }
 
 # Run any local script/debugger (Node.js, Python, Terraform, etc.) with temporary
@@ -48,11 +70,14 @@ aws-run() {
 aws-exec() {
   local profile="${1:?Usage: aws-exec <profile> -- <command...>}"
   shift
-  [[ "$1" == "--" ]] && shift
-  [[ $# -eq 0 ]] && { echo "Usage: aws-exec <profile> -- <command...>" >&2; return 1; }
+  [ "${1:-}" = "--" ] && shift
+  if [ $# -eq 0 ]; then
+    echo "Usage: aws-exec <profile> -- <command...>" >&2
+    return 1
+  fi
 
   local out
-  out="$(builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
+  out="$(_aws_cd_root && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
     r="$("$1" configure get region --profile "$2" 2>/dev/null || true)"
     printf "%s\n" "$r"
     "$1" configure export-credentials --profile "$2" --format process
@@ -85,11 +110,14 @@ os.execvpe(sys.argv[1], sys.argv[1:], env)
 aws-exec-profile() {
   local profile="${1:?Usage: aws-exec-profile <profile> -- <command...>}"
   shift
-  [[ "$1" == "--" ]] && shift
-  [[ $# -eq 0 ]] && { echo "Usage: aws-exec-profile <profile> -- <command...>" >&2; return 1; }
+  [ "${1:-}" = "--" ] && shift
+  if [ $# -eq 0 ]; then
+    echo "Usage: aws-exec-profile <profile> -- <command...>" >&2
+    return 1
+  fi
 
   local out
-  out="$(builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
+  out="$(_aws_cd_root && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
     r="$("$1" configure get region --profile "$2" 2>/dev/null || true)"
     printf "%s\n" "$r"
     "$1" configure export-credentials --profile "$2" --format process
@@ -98,10 +126,11 @@ aws-exec-profile() {
     return 1
   }
 
-  local tmpd
-  tmpd="$(mktemp -d)"
-  chmod 700 "$tmpd"
-  {
+  (
+    tmpd="$(mktemp -d)"
+    trap 'rm -rf "$tmpd"' EXIT INT TERM
+    chmod 700 "$tmpd"
+
     printf '%s' "$out" | python3 -c '
 import json, os, sys
 profile, tmpd = sys.argv[1], sys.argv[2]
@@ -124,7 +153,7 @@ with open(conf_path, "w") as f:
         f.write("region = " + region + "\n")
     f.write("output = json\n")
 os.chmod(conf_path, 0o600)
-' "$profile" "$tmpd" || return 1
+' "$profile" "$tmpd" || exit 1
 
     /usr/bin/env \
       -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_PROFILE \
@@ -132,9 +161,7 @@ os.chmod(conf_path, 0o600)
       AWS_CONFIG_FILE="$tmpd/config" \
       AWS_SDK_LOAD_CONFIG=1 \
       "$@"
-  } always {
-    rm -rf "$tmpd"
-  }
+  )
 }
 
 with-profile() {
@@ -146,13 +173,10 @@ with-profile() {
 # Load dev or ReadOnly STS creds into ONLY the current terminal tab (invisible to other tabs/IDEs).
 aws-env() {
   local profile="${1:?Usage: aws-env <profile>}"
-  local pat
-  for pat in "${AWS_ENV_BLOCKLIST[@]}"; do
-    if [[ "$profile" == ${~pat} ]]; then
-      echo "Blocked: use 'aws-run $profile ...' or 'aws-exec-profile $profile -- ...' instead." >&2
-      return 1
-    fi
-  done
+  if [ ${#AWS_ENV_BLOCKLIST[@]} -gt 0 ] && _aws_matches_any "$profile" "${AWS_ENV_BLOCKLIST[@]}"; then
+    echo "Blocked: use 'aws-run $profile ...' or 'aws-exec-profile $profile -- ...' instead." >&2
+    return 1
+  fi
 
   # 1. If already minted as temp STS creds in ~/.aws/credentials (e.g. partner-dev-ro), load directly
   local local_out
@@ -195,7 +219,7 @@ PY
 
   # 2. Otherwise fetch from vault (for *-ro IAM User profiles not in vault, auto-mint ReadOnly STS)
   local out
-  out="$(builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
+  out="$(_aws_cd_root && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
     if "$1" configure list-profiles | grep -Fxq "$2"; then
       r="$("$1" configure get region --profile "$2" 2>/dev/null || true)"
       [ -n "$r" ] && printf "export AWS_REGION=%s\nexport AWS_DEFAULT_REGION=%s\n" "$r" "$r"
@@ -220,9 +244,10 @@ PY
   }
 
   unset AWS_PROFILE AWS_CREDENTIAL_EXPIRATION
-  if [[ "$out" == *'"Credentials"'* ]]; then
-    local parsed
-    parsed="$(printf '%s' "$out" | python3 -c '
+  case "$out" in
+    *'"Credentials"'*)
+      local parsed
+      parsed="$(printf '%s' "$out" | python3 -c '
 import json, shlex, sys
 lines = sys.stdin.read().splitlines()
 env_lines = [l for l in lines if l.startswith("export ")]
@@ -235,14 +260,16 @@ print("export AWS_SECRET_ACCESS_KEY=" + shlex.quote(c["SecretAccessKey"]))
 print("export AWS_SESSION_TOKEN=" + shlex.quote(c["SessionToken"]))
 print("export AWS_CREDENTIAL_EXPIRATION=" + shlex.quote(str(c.get("Expiration", ""))))
 ')" || return 1
-    eval "$parsed"
-  else
-    eval "$out"
-  fi
+      eval "$parsed"
+      ;;
+    *)
+      eval "$out"
+      ;;
+  esac
 
   export AWS_VAULT="$profile"
   local local_exp="unknown"
-  if [[ -n "${AWS_CREDENTIAL_EXPIRATION:-}" ]]; then
+  if [ -n "${AWS_CREDENTIAL_EXPIRATION:-}" ]; then
     local_exp="$(python3 -c 'from datetime import datetime; import sys; print(datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).astimezone().strftime("%Y-%m-%d %I:%M:%S %p %Z"))' "$AWS_CREDENTIAL_EXPIRATION")"
   fi
   echo "Loaded [$profile] into this terminal tab only (expires $local_exp)"
@@ -257,20 +284,13 @@ aws-env-clear() {
 # agent-safe profiles (visible to all local apps, IDEs, and coding agents).
 aws-refresh() {
   local profile="${1:-$AWS_DEFAULT_REFRESH_PROFILE}"
-  local allowed=0 pat
-  for pat in "${AWS_REFRESH_ALLOWLIST[@]}"; do
-    if [[ "$profile" == ${~pat} ]]; then
-      allowed=1
-      break
-    fi
-  done
-  if (( ! allowed )); then
+  if [ ${#AWS_REFRESH_ALLOWLIST[@]} -eq 0 ] || ! _aws_matches_any "$profile" "${AWS_REFRESH_ALLOWLIST[@]}"; then
     echo "Blocked: '$profile' is not in AWS_REFRESH_ALLOWLIST (use aws-refresh-ro for static IAM Users, or aws-run / with-profile)." >&2
     return 1
   fi
 
   local out
-  out="$(builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
+  out="$(_aws_cd_root && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
     r="$("$1" configure get region --profile "$2" 2>/dev/null || true)"
     printf "%s\n" "$r"
     "$1" configure export-credentials --profile "$2" --format process
@@ -330,12 +350,12 @@ aws-refresh-ro() {
   local mode="${4:-readonly}"
 
   local policy_arn="arn:aws:iam::aws:policy/ReadOnlyAccess"
-  if [[ "$mode" == "viewonly" ]]; then
+  if [ "$mode" = "viewonly" ]; then
     policy_arn="arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"
   fi
 
   local out
-  out="$(builtin cd -q / && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
+  out="$(_aws_cd_root && sudo -k -u "$AWS_VAULT_USER" -H /bin/sh -c '
     r="$("$1" configure get region --profile "$2" 2>/dev/null || true)"
     printf "%s\n" "$r"
     "$1" sts get-federation-token \
@@ -408,7 +428,7 @@ else:
 ' "$profile"
 }
 
-# Interactive status summary (reads only normal ~/.aws — zero Touch ID prompt)
+# Interactive status summary (reads only normal ~/.aws — zero sudo prompt)
 _aws_menu_status() {
   python3 - <<'PY'
 import configparser, glob, os
@@ -438,24 +458,24 @@ print("  Static AKIA in ~/.aws : " + ("NONE" if not static_keys else "WARNING ("
 PY
 }
 
-# Arrow-key interactive selector (prints 0-based selected index to stdout; returns 1 on cancel).
-# Uses /dev/tty directly so it works inside $(...) command substitution; falls back to
-# numbered input if no TTY is available.
+# Arrow-key interactive selector (works in both bash and zsh on macOS & Linux).
+# Mode: "index" prints 0-based index; "value" prints the selected item text.
 _aws_tui_select() {
-  local title="$1"
-  shift
-  (( $# == 0 )) && return 1
+  local mode="$1"
+  local title="$2"
+  shift 2
+  [ $# -eq 0 ] && return 1
 
-  python3 - "$title" "$@" <<'PY'
+  python3 - "$mode" "$title" "$@" <<'PY'
 import os, select, sys, termios, tty
 
-title = sys.argv[1]
-items = sys.argv[2:]
+mode = sys.argv[1]
+title = sys.argv[2]
+items = sys.argv[3:]
 
 try:
     tty_fd = os.open("/dev/tty", os.O_RDWR)
 except OSError:
-    # Non-TTY fallback (e.g. piped input)
     if title:
         print(title, file=sys.stderr)
     for i, item in enumerate(items, 1):
@@ -464,7 +484,8 @@ except OSError:
     sys.stderr.flush()
     line = sys.stdin.readline().strip()
     if line.isdigit() and 1 <= int(line) <= len(items):
-        print(int(line) - 1)
+        sel = int(line) - 1
+        print(items[sel] if mode == "value" else sel)
         sys.exit(0)
     sys.exit(1)
 
@@ -558,17 +579,20 @@ finally:
 
 if selected is None:
     sys.exit(1)
-print(selected)
+print(items[selected] if mode == "value" else selected)
 PY
 }
 
 _aws_pick_profile() {
   local prompt_label="${1:-Profile:}"
   local source_mode="${2:-vault}"   # local_config | local_creds | vault
-  local -a profiles=()
+  local line
+  local profiles=()
 
-  if [[ "$source_mode" == "local_config" ]]; then
-    profiles=(${(f)"$(python3 -c '
+  if [ "$source_mode" = "local_config" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] && profiles+=("$line")
+    done < <(python3 -c '
 import configparser, os
 p = os.path.expanduser("~/.aws/config")
 if os.path.exists(p):
@@ -576,9 +600,11 @@ if os.path.exists(p):
     c.read(p)
     for s in c.sections():
         print(s[8:] if s.startswith("profile ") else s)
-')"})
-  elif [[ "$source_mode" == "local_creds" ]]; then
-    profiles=(${(f)"$(python3 -c '
+')
+  elif [ "$source_mode" = "local_creds" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] && profiles+=("$line")
+    done < <(python3 -c '
 import configparser, os
 p = os.path.expanduser("~/.aws/credentials")
 if os.path.exists(p):
@@ -586,33 +612,40 @@ if os.path.exists(p):
     c.read(p)
     for s in c.sections():
         print(s)
-')"})
+')
   fi
 
-  local -a choices=("${profiles[@]}")
-  local browse_label="[Browse all vault profiles (Touch ID)]"
+  local choices=()
+  if [ ${#profiles[@]} -gt 0 ]; then
+    choices=("${profiles[@]}")
+  fi
+  local browse_label="[Browse all vault profiles (sudo / Touch ID)]"
   local custom_label="[Type custom profile name...]"
-  if [[ "$source_mode" != "local_creds" ]]; then
+  if [ "$source_mode" != "local_creds" ]; then
     choices+=("$browse_label" "$custom_label")
-  elif (( ${#choices[@]} == 0 )); then
+  elif [ ${#choices[@]} -eq 0 ]; then
     return 1
   fi
 
-  local sel_idx chosen
-  sel_idx="$(_aws_tui_select "$prompt_label" "${choices[@]}")" || return 1
-  chosen="${choices[$((sel_idx + 1))]}"
+  local chosen
+  chosen="$(_aws_tui_select value "$prompt_label" "${choices[@]}")" || return 1
 
-  if [[ "$chosen" == "$browse_label" ]]; then
-    echo "  Loading profiles from vault (Touch ID)..." >&2
-    local -a vprofiles
-    vprofiles=(${(f)"$(aws-vault-profiles)"}) || return 1
-    (( ${#vprofiles[@]} == 0 )) && { echo "  No profiles found in vault." >&2; return 1; }
-    sel_idx="$(_aws_tui_select "$prompt_label" "${vprofiles[@]}")" || return 1
-    printf '%s\n' "${vprofiles[$((sel_idx + 1))]}"
-  elif [[ "$chosen" == "$custom_label" ]]; then
+  if [ "$chosen" = "$browse_label" ]; then
+    echo "  Loading profiles from vault..." >&2
+    local vprofiles=()
+    while IFS= read -r line; do
+      [ -n "$line" ] && vprofiles+=("$line")
+    done < <(aws-vault-profiles)
+    if [ ${#vprofiles[@]} -eq 0 ]; then
+      echo "  No profiles found in vault." >&2
+      return 1
+    fi
+    chosen="$(_aws_tui_select value "$prompt_label" "${vprofiles[@]}")" || return 1
+    printf '%s\n' "$chosen"
+  elif [ "$chosen" = "$custom_label" ]; then
     printf "  Enter profile name: " >&2
     read -r chosen
-    [[ -z "$chosen" ]] && return 1
+    [ -z "$chosen" ] && return 1
     printf '%s\n' "$chosen"
   else
     printf '%s\n' "$chosen"
@@ -623,12 +656,12 @@ if os.path.exists(p):
 aws-menu() {
   echo ""
   echo "=========================================="
-  echo "  AWS Vault Wizard (Touch ID isolated)"
+  echo "  AWS Vault Wizard (OS-isolated)"
   echo "=========================================="
   _aws_menu_status
   echo ""
 
-  local -a actions=(
+  local actions=(
     "SSO Login                      (aws-vault-login)"
     "Refresh SSO profile for agents (aws-refresh)"
     "Mint ReadOnly from IAM User    (aws-refresh-ro)"
@@ -643,9 +676,11 @@ aws-menu() {
   )
 
   local action_idx
-  action_idx="$(_aws_tui_select "Action:" "${actions[@]}")" || return 0
+  action_idx="$(_aws_tui_select index "Action:" "${actions[@]}")" || return 0
 
-  local profile cmd node_env dur_idx dur mode_idx mode extra_args
+  local profile cmd node_env dur_choice dur mode_idx mode extra_args user_shell
+  user_shell="${SHELL:-/bin/sh}"
+
   case "$action_idx" in
     0)
       profile="$(_aws_pick_profile "SSO profile:" local_config)" || return 0
@@ -657,18 +692,20 @@ aws-menu() {
       ;;
     2)
       profile="$(_aws_pick_profile "Vault IAM User profile:" vault)" || return 0
-      local -a dur_labels=("4 hours (default)" "1 hour" "8 hours" "12 hours" "Custom seconds...")
-      local -a dur_vals=("14400" "3600" "28800" "43200" "custom")
-      dur_idx="$(_aws_tui_select "Duration:" "${dur_labels[@]}")" || return 0
-      dur="${dur_vals[$((dur_idx + 1))]}"
-      if [[ "$dur" == "custom" ]]; then
-        printf "  Duration in seconds (900-129600): "
-        read -r dur
-        [[ -z "$dur" ]] && return 0
-      fi
-      local -a pol_labels=("ReadOnlyAccess (read config + S3/logs/DB data)" "ViewOnlyAccess (metadata only, no data reads)")
-      mode_idx="$(_aws_tui_select "Policy:" "${pol_labels[@]}")" || return 0
-      [[ "$mode_idx" == "1" ]] && mode="viewonly" || mode="readonly"
+      dur_choice="$(_aws_tui_select value "Duration:" "4 hours (default)" "1 hour" "8 hours" "12 hours" "Custom seconds...")" || return 0
+      case "$dur_choice" in
+        "1 hour")  dur=3600 ;;
+        "4 hours"*) dur=14400 ;;
+        "8 hours") dur=28800 ;;
+        "12 hours") dur=43200 ;;
+        *)
+          printf "  Duration in seconds (900-129600): "
+          read -r dur
+          [ -z "$dur" ] && return 0
+          ;;
+      esac
+      mode_idx="$(_aws_tui_select index "Policy:" "ReadOnlyAccess (read config + S3/logs/DB data)" "ViewOnlyAccess (metadata only, no data reads)")" || return 0
+      [ "$mode_idx" = "1" ] && mode="viewonly" || mode="readonly"
       aws-refresh-ro "$profile" "" "$dur" "$mode"
       ;;
     3)
@@ -677,21 +714,25 @@ aws-menu() {
       read -r node_env
       printf "  Command to run (e.g. node scripts/test.js): "
       read -r cmd
-      [[ -z "$cmd" ]] && return 0
-      if [[ -n "$node_env" ]]; then
-        NODE_ENV="$node_env" aws-exec-profile "$profile" -- env AWS_PROFILE="$profile" zsh -c "$cmd"
+      [ -z "$cmd" ] && return 0
+      if [ -n "$node_env" ]; then
+        NODE_ENV="$node_env" aws-exec-profile "$profile" -- env AWS_PROFILE="$profile" "$user_shell" -c "$cmd"
       else
-        aws-exec-profile "$profile" -- env AWS_PROFILE="$profile" zsh -c "$cmd"
+        aws-exec-profile "$profile" -- env AWS_PROFILE="$profile" "$user_shell" -c "$cmd"
       fi
       ;;
     4)
       profile="$(_aws_pick_profile "Vault profile:" vault)" || return 0
       printf "  AWS CLI args (e.g. sts get-caller-identity): "
       read -r extra_args
-      [[ -z "$extra_args" ]] && return 0
-      local -a parsed
-      parsed=(${(Q)${(z)extra_args}})
-      aws-run "$profile" "${parsed[@]}"
+      [ -z "$extra_args" ] && return 0
+      python3 -c '
+import os, shlex, sys
+vault_user, aws_bin, vpath, profile, raw = sys.argv[1:6]
+args = shlex.split(raw)
+os.chdir("/")
+os.execvp("sudo", ["sudo", "-k", "-u", vault_user, "-H", "/usr/bin/env", "PATH=" + vpath, aws_bin, "--profile", profile] + args)
+' "$AWS_VAULT_USER" "$AWS_BIN" "$(_aws_vault_path)" "$profile" "$extra_args"
       ;;
     5)
       profile="$(_aws_pick_profile "Dev/RO profile for this tab:" local_config)" || return 0
@@ -720,11 +761,11 @@ alias awz='aws-menu'
 
 aws-help() {
   cat <<'HELP'
-AWS Vault Helpers (Touch ID isolated via _awsprod)
-==================================================
+AWS Vault Helpers (OS-isolated via _awsprod)
+============================================
 
 Interactive Wizard:
-  awz / aws-menu                        Interactive menu + live credential status
+  awz / aws-menu                        Arrow-key menu + live credential status
 
 SSO & Vault:
   aws-vault-profiles                    List all profiles inside /var/awsprod/.aws
@@ -746,8 +787,8 @@ For You Only (never touches ~/.aws/credentials; invisible to agent apps):
   aws-run <profile> <aws args...>       Run single AWS CLI command or SSM tunnel inside _awsprod
                                           e.g. aws-run myorg-prod ssm start-session --target i-...
 HELP
-  (( $+functions[aws-help-local] )) && aws-help-local
+  type aws-help-local >/dev/null 2>&1 && aws-help-local
 }
 
 # Load optional machine-local overrides (root-owned, never committed to public repo)
-[[ -r "$AWS_VAULT_LOCAL_CONFIG" ]] && source "$AWS_VAULT_LOCAL_CONFIG"
+[ -r "$AWS_VAULT_LOCAL_CONFIG" ] && source "$AWS_VAULT_LOCAL_CONFIG"

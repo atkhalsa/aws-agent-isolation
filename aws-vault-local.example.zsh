@@ -2,7 +2,7 @@
 #
 # Copy and customize for your own machine (never commit your customized copy to a public repo):
 #   sudo cp aws-vault-local.example.zsh /usr/local/etc/aws-vault-local.zsh
-#   sudo chown root:wheel /usr/local/etc/aws-vault-local.zsh
+#   sudo chown root:wheel /usr/local/etc/aws-vault-local.zsh   # macOS (use root:root on Linux)
 #   sudo chmod 644 /usr/local/etc/aws-vault-local.zsh
 #
 # Automatically sourced by /usr/local/etc/aws-vault-helpers.zsh and preserved across updates.

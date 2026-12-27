@@ -1,5 +1,5 @@
-#!/usr/bin/env zsh
-# Idempotently installs global AWS Access Rules across common local AI coding agents.
+#!/usr/bin/env bash
+# Idempotently installs global AWS Access Rules across common local AI coding agents (macOS & Linux).
 # Safe to re-run: preserves existing rules/settings and avoids duplicates.
 set -euo pipefail
 

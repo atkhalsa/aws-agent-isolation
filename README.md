@@ -1,39 +1,41 @@
-# Securing Local AWS CLI Profiles from AI Coding Agents on macOS
+# Securing Local AWS CLI Profiles from AI Coding Agents (macOS & Linux)
 
-This bundle isolates production and partner/client AWS credentials behind a **macOS OS user boundary + Touch ID**, while keeping everyday `dev` and `ReadOnly` workflows seamless for AI coding agents (Antigravity, Claude Code, Codex, Cursor, Grok).
+This bundle isolates production and partner/client AWS credentials behind an **OS user boundary + `sudo` authentication** (Touch ID on macOS; password, `pam_fprintd`, or YubiKey `pam_u2f` on Linux), while keeping everyday `dev` and `ReadOnly` workflows seamless for AI coding agents (Antigravity, Claude Code, Codex, Cursor, Grok).
+
+Works in both **`zsh`** and **`bash`** on **macOS** and **Linux** (Ubuntu, Debian, Fedora, RHEL, Arch, WSL2).
 
 ---
 
 ## Quick Start (Interactive Wizard)
 
-### 1. One-time macOS setup (guided & safe)
+### 1. One-time setup (macOS & Linux)
 
 **One-line install (`curl`):**
-```zsh
-zsh -c "$(curl -fsSL https://raw.githubusercontent.com/atkhalsa/aws-agent-isolation/main/install.zsh)"
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/atkhalsa/aws-agent-isolation/main/install.sh)"
 ```
 
 **Or clone & inspect first (recommended if you want to review scripts before running):**
-```zsh
+```bash
 git clone https://github.com/atkhalsa/aws-agent-isolation.git
 cd aws-agent-isolation
-./setup-wizard.zsh
+./setup-wizard.sh
 ```
 
 The setup wizard automatically:
 - Backs up your existing `~/.aws` first
-- Enables Touch ID for `sudo` (`/etc/pam.d/sudo_local`, survives macOS updates)
-- Creates the hidden, unprivileged `_awsprod` user with `0700` home `/var/awsprod`
-- Enforces `timestamp_timeout=0` on `_awsprod` (fresh Touch ID tap every time)
-- Copies your master `~/.aws` into `/var/awsprod/.aws`, inspects your profiles, and lets you interactively pick which `dev`/`*-ro` profiles agents are allowed to refresh
-- Installs root-owned `/usr/local/etc/aws-vault-helpers.zsh` (`chmod 644` so agents can't tamper with it) and adds 1 line to `~/.zshrc`
+- **macOS:** Enables Touch ID for `sudo` (`/etc/pam.d/sudo_local`, survives macOS updates) and creates hidden user `_awsprod` via `dscl`
+- **Linux:** Creates system user `_awsprod` via `useradd --system` and checks PAM `sudo` configuration (`fprintd` / `pam_u2f` / password)
+- Locks `/var/awsprod` (`0700`) and enforces `timestamp_timeout=0` on `_awsprod` via `/etc/sudoers.d/awsprod` (fresh auth prompt every time)
+- Copies your master `~/.aws` into `/var/awsprod/.aws`, inspects every profile, and lets you interactively pick which `dev`/`*-ro` profiles agents are allowed to refresh
+- Installs root-owned `/usr/local/etc/aws-vault-helpers.zsh` + `/usr/local/etc/aws-vault-local.zsh` (`chmod 644` so agents can't tamper with them) and wires `~/.zshrc` and/or `~/.bashrc`
 - Optionally installs global AWS Access Rules for Antigravity, Claude Code (+ `permissions.deny`), Codex CLI, and Grok Build
 
 ### 2. Daily use (no commands to memorize!)
 
-After reloading your shell (`source ~/.zshrc`), just run **`awz`** (or `aws-menu`):
+After reloading your shell (`source ~/.zshrc` or `source ~/.bashrc`), run **`awz`** (or `aws-menu`):
 
-```zsh
+```bash
 awz
 ```
 
@@ -50,8 +52,8 @@ It shows your live credential status (active agent profiles, active tab env, cle
 
 ## Why Simply Hiding `prod` from `~/.aws/config` Isn't Enough
 
-1. **The AWS SSO shared-token trap:** When you run `aws sso login`, AWS CLI writes a plaintext SSO bearer token to `~/.aws/sso/cache/*.json` (hardcoded under `$HOME`). That token is scoped to your **entire IAM Identity Center user**, not one profile. If your SSO user can access both `dev` and `prod`, logging into `dev` lets any process running as your macOS user call `aws sso get-role-credentials` to mint `prod` admin keys—even if `[profile prod]` is deleted from `~/.aws/config`.
-2. **Static IAM User keys (`AKIA...`):** Partner/client IAM User keys sitting in `~/.aws/credentials` are readable by every local agent running under your macOS user.
+1. **The AWS SSO shared-token trap:** When you run `aws sso login`, AWS CLI writes a plaintext SSO bearer token to `~/.aws/sso/cache/*.json` (hardcoded under `$HOME`). That token is scoped to your **entire IAM Identity Center user**, not one profile. If your SSO user can access both `dev` and `prod`, logging into `dev` lets any process running as your user call `aws sso get-role-credentials` to mint `prod` admin keys—even if `[profile prod]` is deleted from `~/.aws/config`.
+2. **Static IAM User keys (`AKIA...`):** Partner/client IAM User keys sitting in `~/.aws/credentials` are readable by every local agent running under your user.
 
 ---
 
@@ -59,32 +61,32 @@ It shows your live credential status (active agent profiles, active tab env, cle
 
 ```text
 [Browser + MFA]
-      │  1. aws-vault-login <profile>  (Touch ID)
+      │  1. aws-vault-login <profile>  (Touch ID / sudo)
       ▼
 /var/awsprod/.aws/          ← owned by _awsprod (chmod 700); agents get Permission denied
   ├── config                ← ALL SSO sessions, prod profiles, partner profiles
   ├── credentials           ← static partner AKIA keys (if any)
   └── sso/cache/*.json      ← master SSO token
       │
-      ├──► aws-refresh <dev/ro>       (Touch ID) → writes scoped STS keys to ~/.aws/credentials
-      ├──► aws-refresh-ro <iam-user>  (Touch ID) → downscopes IAM User to ReadOnly/ViewOnly STS
-      ├──► with-profile <p> <cmd...>  (Touch ID) → ephemeral 0700 config/creds for ONE command
-      ├──► aws-exec <p> -- <cmd...>   (Touch ID) → injects STS env vars + AWS_REGION for ONE process
-      └──► aws-run <p> <aws args...>  (Touch ID) → runs AWS CLI / SSM directly inside _awsprod
+      ├──► aws-refresh <dev/ro>       (sudo) → writes scoped STS keys to ~/.aws/credentials
+      ├──► aws-refresh-ro <iam-user>  (sudo) → downscopes IAM User to ReadOnly/ViewOnly STS
+      ├──► with-profile <p> <cmd...>  (sudo) → ephemeral 0700 config/creds for ONE command
+      ├──► aws-exec <p> -- <cmd...>   (sudo) → injects STS env vars + AWS_REGION for ONE process
+      └──► aws-run <p> <aws args...>  (sudo) → runs AWS CLI / SSM directly inside _awsprod
 ```
 
 ### Three Security Barriers
-1. **macOS kernel file permissions:** Agents run as your user and get `Permission denied` on `/var/awsprod/.aws/` (`0700`, `_awsprod`).
-2. **Touch ID + zero-timeout `sudo`:** Invoking `_awsprod` always requires a fresh physical Touch ID tap (`timestamp_timeout=0`), preventing agents from invoking it or piggybacking on a prior `sudo`.
+1. **OS kernel file permissions:** Agents run as your user and get `Permission denied` on `/var/awsprod/.aws/` (`0700`, `_awsprod`).
+2. **Zero-timeout `sudo`:** Invoking `_awsprod` always requires fresh authentication (`timestamp_timeout=0` — Touch ID on macOS, password/fingerprint/YubiKey on Linux), preventing agents from invoking it or piggybacking on a prior `sudo`.
 3. **Cryptographic separation:** Normal `~/.aws/credentials` only ever holds short-lived STS tokens (`ASIA...`) scoped to `dev` or `ReadOnlyAccess`/`ViewOnlyAccess`—never your SSO OIDC token, never `prod` write roles, and never static `AKIA...` keys.
 
 ---
 
 ## Command Cheat Sheet (Direct CLI)
 
-| Task | Command (Touch ID) | Who can see the creds? |
+| Task | Command | Who can see the creds? |
 |---|---|---|
-| **Interactive wizard** | `awz` *(or `aws-menu`)* | Shows live status + guided menu |
+| **Interactive wizard** | `awz` *(or `aws-menu`)* | Shows live status + arrow-key menu |
 | **Log into SSO** | `aws-vault-login myorg-dev` | Only `_awsprod` vault |
 | **Give agents `dev` / `*-ro` SSO access** | `aws-refresh myorg-dev` | All local apps, IDEs, agents (`~/.aws/credentials`) |
 | **Give agents partner ReadOnly access** *(from IAM User)* | `aws-refresh-ro partner-dev` | All local apps/agents under `[partner-dev-ro]` (4h default; enforced by AWS STS) |
@@ -100,26 +102,34 @@ Run `aws-help` anytime for a quick reminder.
 
 ## Files Included
 
-- `install.zsh` — Remote `curl` bootstrapper (supports full setup or `--update`).
-- `setup-wizard.zsh` — Interactive macOS one-time setup wizard (safe backup + idempotent).
-- `aws-vault-helpers.zsh` — Generic root-owned shell helpers + `awz` / `aws-menu` arrow-key daily wizard (auto-sources `/usr/local/etc/aws-vault-local.zsh` if present).
+- `install.sh` *(and `install.zsh`)* — Remote `curl` bootstrapper for macOS & Linux (supports full setup or `--update`).
+- `setup-wizard.sh` *(and `setup-wizard.zsh`)* — Interactive macOS & Linux one-time setup wizard (safe backup + idempotent).
+- `aws-vault-helpers.zsh` — Generic root-owned helpers (`zsh` & `bash` compatible) + `awz` / `aws-menu` arrow-key daily wizard (auto-sources `/usr/local/etc/aws-vault-local.zsh` if present).
 - `aws-vault-local.example.zsh` — Template for `/usr/local/etc/aws-vault-local.zsh` (custom allowlists, `with-*` shortcuts, and `aws-help-local`).
 - `install-agent-rules.zsh` — Idempotent global AWS Access Rules installer for Antigravity, Claude Code (+ `permissions.deny`), Codex CLI, and Grok Build.
 
 ### Updating Later (Preserves Personal Config)
-All machine-specific settings (`AWS_DEFAULT_REFRESH_PROFILE`, `AWS_REFRESH_ALLOWLIST`, personal `with-*` shortcuts, and optional `aws-help-local`) live in **`/usr/local/etc/aws-vault-local.zsh`** (`root:wheel`, `chmod 644`). Update `/usr/local/etc/aws-vault-helpers.zsh` anytime without touching your local config:
+All machine-specific settings (`AWS_DEFAULT_REFRESH_PROFILE`, `AWS_REFRESH_ALLOWLIST`, personal `with-*` shortcuts, and optional `aws-help-local`) live in **`/usr/local/etc/aws-vault-local.zsh`** (`chmod 644`, owned by `root`). Update `/usr/local/etc/aws-vault-helpers.zsh` anytime without touching your local config:
 
-```zsh
-zsh -c "$(curl -fsSL https://raw.githubusercontent.com/atkhalsa/aws-agent-isolation/main/install.zsh)" -- --update
-source ~/.zshrc
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/atkhalsa/aws-agent-isolation/main/install.sh)" -- --update
+source ~/.zshrc   # or: source ~/.bashrc
 ```
+
+---
+
+## Linux Optional Tip: Biometric / Hardware Key for `sudo`
+
+On Linux, `sudo` prompts for your password on every `_awsprod` call by default. For a macOS Touch ID-like experience, you can optionally enable:
+- **Fingerprint reader:** install `fprintd` / `libpam-fprintd` and enable fingerprint auth via `sudo pam-auth-update` (Ubuntu/Debian) or `authselect enable-feature with-fingerprint` (Fedora/RHEL).
+- **YubiKey / FIDO2 tap:** install `libpam-u2f` (`pamu2fcfg`) and add `auth sufficient pam_u2f.so` at the top of `/etc/pam.d/sudo`.
 
 ---
 
 ## Security Notes & Verification
 
-- **Delete your backup after verifying:** `setup-wizard.zsh` creates `~/.aws.backup.<timestamp>` before pruning. Once `aws-vault-login`, `aws-refresh`, and `aws-run` work, delete that backup (`rm -rf ~/.aws.backup.*`) so no plaintext keys remain on disk.
+- **Delete your backup after verifying:** `setup-wizard.sh` creates `~/.aws.backup.<timestamp>` before pruning. Once `aws-vault-login`, `aws-refresh`, and `aws-run` work, delete that backup (`rm -rf ~/.aws.backup.*`) so no plaintext keys remain on disk.
 - **Longer ReadOnly SSO sessions:** For SSO profiles (`aws-refresh`), session duration is set in **AWS IAM Identity Center → Permission sets → Session duration** (1–12h). For IAM User profiles (`aws-refresh-ro`), default duration is 4h (`14400`s) and supports up to 36h.
-- **`ReadOnlyAccess` vs `ViewOnlyAccess`:** `ReadOnlyAccess` blocks all writes/mutations but allows reading S3/CloudWatch/DB data. Choose `ViewOnlyAccess` in `awz` option `3` (or `aws-refresh-ro partner-dev "" 14400 viewonly`) when agents only need infrastructure metadata.
+- **`ReadOnlyAccess` vs `ViewOnlyAccess`:** `ReadOnlyAccess` blocks all writes/mutations but allows reading S3/CloudWatch/DB data. Choose `ViewOnlyAccess` in `awz` (or `aws-refresh-ro partner-dev "" 14400 viewonly`) when agents only need infrastructure metadata.
 - **IAM cross-account check:** Verify your `dev` IAM role cannot `sts:AssumeRole` into `prod` or partner accounts.
-- **Never tap Touch ID unexpectedly:** If a Touch ID prompt pops up when *you* didn't run an `aws-*` / `with-profile` command, hit Cancel.
+- **Never approve unexpected auth prompts:** If Touch ID or `sudo` prompts when *you* didn't run an `aws-*` / `with-profile` command, cancel it immediately.
