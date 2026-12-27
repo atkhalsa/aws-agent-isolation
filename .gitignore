@@ -1,0 +1,5 @@
+.DS_Store
+*-bak.zsh
+*.bak
+*.personal.zsh
+.github/modernize/
