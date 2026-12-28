@@ -6,7 +6,15 @@ Works in both **`zsh`** and **`bash`** on **macOS** and **Linux** (Ubuntu, Debia
 
 ---
 
-## Quick Start (Interactive Wizard)
+## Quick Start
+
+### 0. Check your current exposure first (2-second read-only audit)
+
+Before changing anything, scan your local `~/.aws` for live SSO tokens, static `AKIA` keys, and exposed prod/admin profiles (never prints secrets, needs no `sudo`):
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/atkhalsa/aws-agent-isolation/main/install.sh)" -- --audit
+```
 
 ### 1. One-time setup (macOS & Linux)
 
@@ -102,11 +110,20 @@ Run `aws-help` anytime for a quick reminder.
 
 ## Files Included
 
-- `install.sh` *(and `install.zsh`)* — Remote `curl` bootstrapper for macOS & Linux (supports full setup or `--update`).
-- `setup-wizard.sh` *(and `setup-wizard.zsh`)* — Interactive macOS & Linux one-time setup wizard (safe backup + idempotent).
-- `aws-vault-helpers.zsh` — Generic root-owned helpers (`zsh` & `bash` compatible) + `awz` / `aws-menu` arrow-key daily wizard (auto-sources `/usr/local/etc/aws-vault-local.zsh` if present).
+- `audit.sh` — Read-only local exposure checker (no `sudo`, never prints secrets).
+- `install.sh` *(and `install.zsh`)* — Remote `curl` bootstrapper for macOS & Linux (supports `--audit`, full setup, or `--update`).
+- `setup-wizard.sh` *(and `setup-wizard.zsh`)* — Interactive macOS & Linux one-time setup wizard (safe backup + idempotent; also supports `--audit`).
+- `aws-vault-helpers.zsh` — Generic root-owned helpers (`zsh` & `bash` compatible) + `awz` / `aws-menu` arrow-key wizard + `aws-audit` (auto-sources `/usr/local/etc/aws-vault-local.zsh` if present).
 - `aws-vault-local.example.zsh` — Template for `/usr/local/etc/aws-vault-local.zsh` (custom allowlists, `with-*` shortcuts, and `aws-help-local`).
 - `install-agent-rules.zsh` — Idempotent global AWS Access Rules installer for Antigravity, Claude Code (+ `permissions.deny`), Codex CLI, and Grok Build.
+- `skills/aws-agent-isolation/SKILL.md` — Installable Agent Skill so coding agents know the AWS Access Rules and can run the read-only exposure audit.
+
+### Install as an Agent Skill *(optional)*
+Teach your coding agents the AWS Access Rules and read-only audit workflow automatically:
+
+```bash
+npx skills add atkhalsa/aws-agent-isolation
+```
 
 ### Updating Later (Preserves Personal Config)
 All machine-specific settings (`AWS_DEFAULT_REFRESH_PROFILE`, `AWS_REFRESH_ALLOWLIST`, personal `with-*` shortcuts, and optional `aws-help-local`) live in **`/usr/local/etc/aws-vault-local.zsh`** (`chmod 644`, owned by `root`). Update `/usr/local/etc/aws-vault-helpers.zsh` anytime without touching your local config:
@@ -133,3 +150,9 @@ On Linux, `sudo` prompts for your password on every `_awsprod` call by default. 
 - **`ReadOnlyAccess` vs `ViewOnlyAccess`:** `ReadOnlyAccess` blocks all writes/mutations but allows reading S3/CloudWatch/DB data. Choose `ViewOnlyAccess` in `awz` (or `aws-refresh-ro partner-dev "" 14400 viewonly`) when agents only need infrastructure metadata.
 - **IAM cross-account check:** Verify your `dev` IAM role cannot `sts:AssumeRole` into `prod` or partner accounts.
 - **Never approve unexpected auth prompts:** If Touch ID or `sudo` prompts when *you* didn't run an `aws-*` / `with-profile` command, cancel it immediately.
+
+---
+
+## License
+
+[MIT](./LICENSE)

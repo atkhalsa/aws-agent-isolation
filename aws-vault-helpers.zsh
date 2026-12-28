@@ -763,6 +763,115 @@ os.execvp("sudo", ["sudo", "-k", "-u", vault_user, "-H", "/usr/bin/env", "PATH="
   esac
 }
 
+# Read-only local exposure audit (no sudo, never prints secrets)
+aws-audit() {
+  python3 - <<'PY'
+import configparser, datetime, glob, json, os, pwd, stat
+
+aws_dir = os.path.expanduser("~/.aws")
+issues, warnings, ok_notes = [], [], []
+
+sso_files = glob.glob(os.path.join(aws_dir, "sso", "cache", "*.json"))
+live_sso = expired_sso = 0
+now = datetime.datetime.now(datetime.timezone.utc)
+for sf in sso_files:
+    try:
+        with open(sf) as f:
+            data = json.load(f)
+        if "accessToken" not in data:
+            continue
+        exp_raw = data.get("expiresAt", "")
+        if exp_raw:
+            exp_dt = datetime.datetime.fromisoformat(exp_raw.replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+            if exp_dt > now:
+                live_sso += 1
+            else:
+                expired_sso += 1
+        else:
+            live_sso += 1
+    except Exception:
+        pass
+
+if live_sso:
+    issues.append(f"LIVE AWS SSO token(s) in ~/.aws/sso/cache ({live_sso}) — can mint creds for ALL SSO accounts!")
+elif expired_sso:
+    warnings.append(f"Expired SSO cache file(s) ({expired_sso}). Clean with: rm -rf ~/.aws/sso/cache")
+else:
+    ok_notes.append("No SSO bearer tokens in ~/.aws/sso/cache")
+
+cred_path = os.path.join(aws_dir, "credentials")
+static_profiles, temp_profiles = [], []
+if os.path.exists(cred_path):
+    cfg = configparser.RawConfigParser()
+    cfg.read(cred_path)
+    for sec in cfg.sections():
+        ak = cfg.get(sec, "aws_access_key_id", fallback="")
+        if ak.startswith("AKIA"):
+            static_profiles.append(sec)
+        elif ak.startswith("ASIA"):
+            temp_profiles.append(sec)
+
+if static_profiles:
+    issues.append("Static AKIA key(s) in ~/.aws/credentials: " + ", ".join(static_profiles))
+else:
+    ok_notes.append("No static AKIA keys in ~/.aws/credentials")
+if temp_profiles:
+    ok_notes.append("Active temp STS profile(s): " + ", ".join(temp_profiles))
+
+conf_path = os.path.join(aws_dir, "config")
+sso_confs, prod_write = [], []
+if os.path.exists(conf_path):
+    ccfg = configparser.RawConfigParser()
+    ccfg.read(conf_path)
+    for sec in ccfg.sections():
+        if sec.startswith("sso-session "):
+            sso_confs.append(sec)
+            continue
+        name = sec[8:] if sec.startswith("profile ") else sec
+        items = dict(ccfg.items(sec))
+        if "sso_session" in items or "sso_start_url" in items:
+            sso_confs.append(name)
+        low = name.lower()
+        if any(t in low for t in ("prod", "admin", "live")) and not low.endswith("-ro"):
+            prod_write.append(name)
+
+if sso_confs:
+    issues.append("SSO config in normal ~/.aws/config: " + ", ".join(sso_confs))
+else:
+    ok_notes.append("No SSO config in normal ~/.aws/config")
+if prod_write:
+    issues.append("Prod/admin write profile(s) in normal ~/.aws/config: " + ", ".join(prod_write))
+else:
+    ok_notes.append("No prod/admin write profiles in normal ~/.aws/config")
+
+if os.environ.get("AWS_ACCESS_KEY_ID"):
+    warnings.append("AWS_ACCESS_KEY_ID is exported in this shell (run aws-env-clear when done)")
+
+vault_user = os.environ.get("AWS_VAULT_USER", "_awsprod")
+try:
+    pwd.getpwnam(vault_user)
+    if os.path.exists("/var/awsprod"):
+        try:
+            os.listdir("/var/awsprod")
+            issues.append("/var/awsprod is readable by normal user (fix: sudo chmod 700 /var/awsprod)")
+        except PermissionError:
+            ok_notes.append("/var/awsprod is locked (Permission denied to normal user/agents)")
+except KeyError:
+    warnings.append(f"Vault user '{vault_user}' not found")
+
+for m in issues:
+    print("  ✗ " + m)
+for m in warnings:
+    print("  ! " + m)
+for m in ok_notes:
+    print("  ✓ " + m)
+if issues:
+    raise SystemExit(1)
+PY
+}
+
 alias awz='aws-menu'
 
 aws-help() {
@@ -770,8 +879,9 @@ aws-help() {
 AWS Vault Helpers (OS-isolated via _awsprod)
 ============================================
 
-Interactive Wizard:
+Interactive Wizard & Audit:
   awz / aws-menu                        Arrow-key menu + live credential status
+  aws-audit                             Read-only check for exposed SSO/AKIA/prod creds in ~/.aws
 
 SSO & Vault:
   aws-vault-profiles                    List all profiles inside /var/awsprod/.aws

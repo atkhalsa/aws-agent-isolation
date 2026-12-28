@@ -4,6 +4,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ "${1:-}" = "--audit" ]; then
+  exec bash "$SCRIPT_DIR/audit.sh"
+fi
+
 HELPERS_SRC="$SCRIPT_DIR/aws-vault-helpers.zsh"
 AGENT_RULES_SCRIPT="$SCRIPT_DIR/install-agent-rules.zsh"
 VAULT_USER="_awsprod"

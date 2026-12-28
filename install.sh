@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Remote bootstrapper for https://github.com/atkhalsa/aws-agent-isolation (macOS & Linux)
 #
+# Read-only exposure audit (no sudo, modifies nothing):
+#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/atkhalsa/aws-agent-isolation/main/install.sh)" -- --audit
+#
 # Full interactive setup:
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/atkhalsa/aws-agent-isolation/main/install.sh)"
 #
@@ -33,7 +36,9 @@ if [ -z "$SRC_DIR" ] || [ ! -f "$SRC_DIR/setup-wizard.sh" ]; then
   exit 1
 fi
 
-if [ "${1:-}" = "--update" ]; then
+if [ "${1:-}" = "--audit" ]; then
+  bash "$SRC_DIR/audit.sh"
+elif [ "${1:-}" = "--update" ]; then
   bash -n "$SRC_DIR/aws-vault-helpers.zsh"
   command -v zsh >/dev/null 2>&1 && zsh -n "$SRC_DIR/aws-vault-helpers.zsh"
   sudo mkdir -p /usr/local/etc
