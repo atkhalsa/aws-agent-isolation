@@ -137,26 +137,32 @@ profile, tmpd = sys.argv[1], sys.argv[2]
 region = sys.stdin.readline().strip()
 creds = json.load(sys.stdin)
 
+sections = [profile] if profile == "default" else [profile, "default"]
 cred_path = os.path.join(tmpd, "credentials")
 with open(cred_path, "w") as f:
-    f.write("[" + profile + "]\n")
-    f.write("aws_access_key_id = " + creds["AccessKeyId"] + "\n")
-    f.write("aws_secret_access_key = " + creds["SecretAccessKey"] + "\n")
-    if creds.get("SessionToken"):
-        f.write("aws_session_token = " + creds["SessionToken"] + "\n")
+    for sec in sections:
+        f.write("[" + sec + "]\n")
+        f.write("aws_access_key_id = " + creds["AccessKeyId"] + "\n")
+        f.write("aws_secret_access_key = " + creds["SecretAccessKey"] + "\n")
+        if creds.get("SessionToken"):
+            f.write("aws_session_token = " + creds["SessionToken"] + "\n")
+        f.write("\n")
 os.chmod(cred_path, 0o600)
 
 conf_path = os.path.join(tmpd, "config")
 with open(conf_path, "w") as f:
-    f.write("[profile " + profile + "]\n")
-    if region:
-        f.write("region = " + region + "\n")
-    f.write("output = json\n")
+    for sec in sections:
+        header = "[default]" if sec == "default" else "[profile " + sec + "]"
+        f.write(header + "\n")
+        if region:
+            f.write("region = " + region + "\n")
+        f.write("output = json\n\n")
 os.chmod(conf_path, 0o600)
 ' "$profile" "$tmpd" || exit 1
 
     /usr/bin/env \
-      -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_PROFILE \
+      -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+      AWS_PROFILE="$profile" \
       AWS_SHARED_CREDENTIALS_FILE="$tmpd/credentials" \
       AWS_CONFIG_FILE="$tmpd/config" \
       AWS_SDK_LOAD_CONFIG=1 \
